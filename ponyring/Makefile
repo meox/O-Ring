@@ -1,5 +1,5 @@
 all:
-	docker run -v `pwd`:/src/main ponylang/ponyc:0.33.0
+	docker run -v `pwd`:/src/main ponylang/ponyc:release
 	mv main ring
 
 clean:

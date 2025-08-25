@@ -1,93 +1,90 @@
-use "collections"
 use "time"
+use "collections"
 
-actor Ring
-  let _id: U32
-  let _env: Env
-  var _next: (Ring | None)
+interface tag Ringable
+  """
+  In order to avoid a match statement in the hot path of the Ring actor,
+  we're going to define a "Ringable" interface which allows us to
+  (temporarily) specify "Main" as a member.  It will never be called.
+  """
+  be ringring(t: U64, count: USize)
 
-  new create(id: U32, env: Env, neighbor: (Ring | None) = None) =>
-    _id = id
-    _env = env
-    _next = neighbor
-
-  be set(neighbor: Ring) =>
-    _next = neighbor
-
-  be pass(main: Main, i: U32) =>
-    if i > 0 then
-      match _next
-      | let n: Ring =>
-        n.pass(main, i - 1)
-      end
-    else
-      main.complete()
-    end
 
 actor Main
-  var _ring_size: U32 = 3
-  var _trip: U32 = 10
-  var _orig_trip: U32 = 10
+  let env: Env
 
-  var _env: Env
-  var _ring: Ring
+  var ring_size: USize = 0
+  var number_loops: USize = 0
+  var t0: U64 = 0
+  var t1: U64 = 0
+  var t2: U64 = 0
 
-  var _time_ring: U64 = 0
-  var _time_trip: U64 = 0
-
-  new create(env: Env) =>
-    _env = env
-    _ring = Ring(0, _env)
-
+  new create(env': Env) =>
+    env = env'
     try
-      parse_args()?
-      _orig_trip = _trip
+      ring_size = env.args(1)?.usize()?
+      number_loops = env.args(2)?.usize()?
+      t0 = Time.millis()
 
-      var t0: U64 = Time.millis()
-      _ring = setup_ring()
-      var t1: U64 = Time.millis()
-      _time_ring = t1 - t0
+      // We start our first Ring with a (temporary) next hop of Main.
+      var fring: Ring = Ring(env.out, ring_size, number_loops, t0, this)
+      var ring: Ring = fring
 
-      _time_trip = Time.millis()
-      _trip = _trip - 1
-      _ring.pass(this, _ring_size)
+      // Spawn the remaining actors in the ring, passing the previously
+      // spawned actor as an argument.
+      for f in Range(1, ring_size) do
+        ring = Ring(env.out, ring_size, number_loops, t0, ring)
+      end
+      t1 = Time.millis()
+
+      // Update the first Ring Actor which currently has "Main" as the
+      // next hop, to the last actor we spawned.
+      fring.set_next(ring)
+
+      // Initiate the message passing with a counter.
+      ring.ringring(t1, (ring_size * number_loops))
     else
-      usage()
+      env.out.print("Please run as: pony-o-ring N M")
     end
 
-  be complete() =>
-    if _trip > 0 then
-      _trip = _trip - 1
-      _ring.pass(this, _ring_size)
+  be ringring(tx: U64, count: USize) => None
+    // This will never execute.
+
+  fun @runtime_override_defaults(rto: RuntimeOptions) =>
+    // Due to the nature of this application:
+    //   - Main exits immediately.
+    //   - Only one actor is active at a time after that.
+    //
+    // We optimize the ponylang's scheduler for performance
+    rto.ponymaxthreads = 2 // Maximum of two schedulers.
+    rto.ponynoscale = true // Do not sleep idle schedulers.
+    rto.ponynoyield = true // Do not let the scheduler yield the CPU.
+    rto.ponynoblock = true // Do not run the cycle detector.
+
+actor Ring
+  var t0: U64
+  var next: Ringable
+  var ring_size: USize
+  var number_loops: USize
+
+  var out: OutStream tag
+
+  new create(out': OutStream tag, ring_size': USize, number_loops': USize, t0': U64, next': Ringable) =>
+    t0 = t0'
+    next = next'
+    ring_size = ring_size'
+    number_loops = number_loops'
+    out = out'
+
+  be ringring(t1: U64, count: USize) => None
+    if (count <= 1) then
+      out.print((t1 - t0).string() + " " + (Time.millis() - t1).string() + " " + ring_size.string() + " " + number_loops.string())
     else
-      finish()
+      next.ringring(t1, count - 1)
     end
 
-  be finish() =>
-    _time_trip = Time.millis() - _time_trip
-    _env.out.print(_time_ring.string() + " " + _time_trip.string() + " " + _ring_size.string() + " " + _orig_trip.string())
+  be set_next(next': Ring) =>
+    next = next'
 
-  fun ref parse_args() ? =>
-    _ring_size = _env.args(1)?.u32()?
-    _trip = _env.args(2)?.u32()?
 
-  fun setup_ring(): Ring =>
-    let first = Ring(1, _env)
-    var next = first
 
-    for k in Range[U32](0, _ring_size - 1) do
-      let current = Ring(_ring_size - k, _env, next)
-      next = current
-    end
-
-    first.set(next)
-    first
-
-  fun usage() =>
-    _env.out.print(
-      """
-      ring N M
-        N number of actors in each ring
-        M number of messages to pass around each ring
-      """
-      )
